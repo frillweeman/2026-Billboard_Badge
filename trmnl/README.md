@@ -29,7 +29,8 @@ One asyncio task per launch, repeating:
    cycles when `refresh_rate < keep_wifi_under`, otherwise it is switched off.
 
 Every `clean_every` real panel refreshes (about one a minute, because the server's countdowns all change on the minute) it flashes black then white (about 3 s) to remove
-ghosting. If ghosting still builds up between cleans, lower `clean_every`. Leaving the app (a menu button) stops the task and hands the panel back to the
+ghosting. If ghosting still builds up between cleans, lower `clean_every`.
+The flash also runs when the server switches to a *different* screen (another recipe or playlist item), and for the first picture after a launch. LaraPaper's `filename` is `<prefix:7><identity:6>-<timestamp:10>`; the first 13 characters name the screen and the timestamp changes on every re-render, so a re-render of the same screen is a normal partial refresh. Set `clean_on_screen_change` to `false` to turn this off. Leaving the app (a menu button) stops the task and hands the panel back to the
 stock driver through the `BaseApp.on_exit` hook; the last picture stays on screen.
 
 ## Install
@@ -64,6 +65,9 @@ shell quoting slip (a missing `"`) gives `ValueError: syntax error in JSON` on t
 | `retry` | 30 | seconds to wait after a failed cycle |
 | `keep_wifi_under` | 90 | stay on WiFi between cycles when the server's refresh is under this |
 | `clean_every` | 15 | black/white flash every N panel refreshes (not polls) |
+| `clean_style` | `"wipe"` | how the periodic clean runs: `"wipe"` (black/white flash, ~3 s) or `"deep"` (the stock driver's full refresh of a white frame: the strongest ghost remover, slower) |
+| `clean_on_screen_change` | true | also clean before drawing when the server switches to a different screen (see below) |
+| `screen_clean_style` | `"deep"` | which clean the screen-change case uses: `"wipe"` or `"deep"` |
 
 ## Server setup (LaraPaper)
 

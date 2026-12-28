@@ -32,11 +32,17 @@ FW_VERSION = "badge-trmnl-0.1"
 WIDTH = 960
 HEIGHT = 672
 PLANE_BYTES = WIDTH * HEIGHT // 8
+# LaraPaper names screens "<prefix:7><identity:6>-<unix time:10>" (e.g. plugin-a9a4d9-1785312389).
+# The first 13 characters identify the screen; the timestamp changes on every re-render.
+SCREEN_KEY_LEN = 13
 
 DEFAULTS = {
     "server": "",           # e.g. "http://192.168.1.10:4567" (no trailing slash)
     "api_key": "",          # filled in by /api/setup
     "clean_every": 15,      # black/white flash every N panel refreshes, against ghosting (~1 refresh a minute)
+    "clean_style": "wipe",            # periodic clean: "wipe" (black/white flash, ~3 s) or "deep" (stock full refresh, slower, strongest)
+    "clean_on_screen_change": True,   # also clean when the server switches to a different screen (recipe/playlist item)
+    "screen_clean_style": "deep",     # that clean: "wipe" or "deep"
     "min_refresh": 10,      # never poll faster than this many seconds
     "retry": 30,            # wait this long after a failed cycle
     "keep_wifi_under": 90,  # stay on WiFi between cycles when the refresh interval is below this
@@ -92,6 +98,8 @@ class TrmnlApp(BaseApp):
         self.task = None
         self.cfg = dict(DEFAULTS)
         self.last_filename = None
+        self.last_screen = None     # filename[:SCREEN_KEY_LEN]: which screen, ignoring the render timestamp
+        self.full_clean = False     # set when the screen changed; _show then flashes before drawing
         self.pages = 0
         self.battery = 0.0
 
@@ -134,6 +142,8 @@ class TrmnlApp(BaseApp):
             self._load_config()
             await self.panel.start()
             self.last_filename = None
+            self.last_screen = None
+            self.full_clean = False
             self.pages = 0
             while True:
                 delay = self.cfg["retry"]
@@ -180,8 +190,12 @@ class TrmnlApp(BaseApp):
             self._wifi_off()   # long gap: save power. Short gap: staying joined saves seconds per cycle.
 
         if png is not None:
+            screen = name[:SCREEN_KEY_LEN]
+            if self.cfg["clean_on_screen_change"] and screen != self.last_screen:
+                self.full_clean = True   # first picture after launch, or a different screen
             await self._show(png)
             self.last_filename = name   # only once it is really on the panel
+            self.last_screen = screen
         return refresh
 
     # ---- WiFi --------------------------------------------------------------
@@ -278,10 +292,12 @@ class TrmnlApp(BaseApp):
 
     async def _show(self, png):
         panel = self.panel
-        if self.pages >= self.cfg["clean_every"]:
-            print("trmnl: periodic clean")
-            await panel.restart(wipe=True)
+        if self.full_clean or self.pages >= self.cfg["clean_every"]:
+            style = self.cfg["screen_clean_style" if self.full_clean else "clean_style"]
+            print("trmnl: %s clean (%s)" % ("screen-change" if self.full_clean else "periodic", style))
+            await panel.restart(wipe=True, deep=(style == "deep"))
             self.pages = 0
+            self.full_clean = False
         panel.clear()
         if png[:2] == b"BM":
             decode_bmp(png, panel.buf)
