@@ -2,8 +2,13 @@
 
 Talks the TRMNL device protocol (GET /api/setup, GET /api/display, then the
 image at image_url) so a self-hosted server such as LaraPaper can cycle pages
-(bus times, calendar, ...) on the badge. Uses the fast partial refresh driver
-(lib/epd_partial.py), so it is black and white only.
+(bus times, calendar, ...) on the badge.
+
+Two ways to redraw, picked by "refresh" in data/trmnl.json:
+  "factory"  the panel's own waveform through the stock driver (lib/epd.py): about
+             33 s of flashing, black/white/red, the cleanest result (default)
+  "flash"    a few short black/white flashes, then lib/epd_partial.py: about 10 s,
+             black and white only (red is drawn as black), faint ghosting
 
 Config:
   data/wlan_credentials.json  [{"ssid": "...", "key": "..."}]  (same as http_poller)
@@ -11,6 +16,7 @@ Config:
 """
 
 import asyncio as aio
+import framebuf
 import gc
 import os
 import struct
@@ -22,6 +28,7 @@ from ubinascii import hexlify
 
 from apps.base_app import BaseApp
 from lib.board import reg_in_v_sns
+from lib.epd import display
 from lib.epd_partial import PartialEPD
 from lib.json_configs import load, store
 from lib.large_png import show_png
@@ -31,18 +38,13 @@ CONFIG_FILE = "data/trmnl.json"
 FW_VERSION = "badge-trmnl-0.1"
 WIDTH = 960
 HEIGHT = 672
+FLASHES = 3   # "flash" refresh only: black/white flashes before a redraw, ~3 s each
 PLANE_BYTES = WIDTH * HEIGHT // 8
-# LaraPaper names screens "<prefix:7><identity:6>-<unix time:10>" (e.g. plugin-a9a4d9-1785312389).
-# The first 13 characters identify the screen; the timestamp changes on every re-render.
-SCREEN_KEY_LEN = 13
 
 DEFAULTS = {
     "server": "",           # e.g. "http://192.168.1.10:4567" (no trailing slash)
     "api_key": "",          # filled in by /api/setup
-    "clean_every": 15,      # black/white flash every N panel refreshes, against ghosting (~1 refresh a minute)
-    "clean_style": "wipe",            # periodic clean: "wipe" (black/white flash, ~3 s) or "deep" (stock full refresh, slower, strongest)
-    "clean_on_screen_change": True,   # also clean when the server switches to a different screen (recipe/playlist item)
-    "screen_clean_style": "deep",     # that clean: "wipe" or "deep"
+    "refresh": "factory",   # or "flash", see above
     "min_refresh": 10,      # never poll faster than this many seconds
     "retry": 30,            # wait this long after a failed cycle
     "keep_wifi_under": 90,  # stay on WiFi between cycles when the refresh interval is below this
@@ -98,9 +100,7 @@ class TrmnlApp(BaseApp):
         self.task = None
         self.cfg = dict(DEFAULTS)
         self.last_filename = None
-        self.last_screen = None     # filename[:SCREEN_KEY_LEN]: which screen, ignoring the render timestamp
-        self.full_clean = False     # set when the screen changed; _show then flashes before drawing
-        self.pages = 0
+        self.shown = None           # "factory" refresh: the (black, red) planes on the panel
         self.battery = 0.0
 
     # ---- app lifecycle -----------------------------------------------------
@@ -140,11 +140,10 @@ class TrmnlApp(BaseApp):
     async def _main(self):
         try:
             self._load_config()
-            await self.panel.start()
+            if self.cfg["refresh"] == "flash":
+                await self.panel.start()   # takes the panel from the stock driver until stop()
             self.last_filename = None
-            self.last_screen = None
-            self.full_clean = False
-            self.pages = 0
+            self.shown = None
             while True:
                 delay = self.cfg["retry"]
                 try:
@@ -172,7 +171,7 @@ class TrmnlApp(BaseApp):
         battery = self.battery
         await self._connect()
         mac = hexlify(self.nic.config("mac"), ":").decode().upper()
-        png = None
+        image = None
         refresh = self.cfg["retry"]
         try:
             if not self.cfg["api_key"]:
@@ -182,20 +181,16 @@ class TrmnlApp(BaseApp):
             url = info.get("image_url")
             name = info.get("filename") or url
             if url and name != self.last_filename:
-                png = self._download(url)
+                image = self._download(url)
         except BaseException:
             self._wifi_off()
             raise
         if refresh >= self.cfg["keep_wifi_under"]:
             self._wifi_off()   # long gap: save power. Short gap: staying joined saves seconds per cycle.
 
-        if png is not None:
-            screen = name[:SCREEN_KEY_LEN]
-            if self.cfg["clean_on_screen_change"] and screen != self.last_screen:
-                self.full_clean = True   # first picture after launch, or a different screen
-            await self._show(png)
+        if image is not None:
+            await self._show(image)
             self.last_filename = name   # only once it is really on the panel
-            self.last_screen = screen
         return refresh
 
     # ---- WiFi --------------------------------------------------------------
@@ -290,26 +285,47 @@ class TrmnlApp(BaseApp):
 
     # ---- display -----------------------------------------------------------
 
-    async def _show(self, png):
-        panel = self.panel
-        if self.full_clean or self.pages >= self.cfg["clean_every"]:
-            style = self.cfg["screen_clean_style" if self.full_clean else "clean_style"]
-            print("trmnl: %s clean (%s)" % ("screen-change" if self.full_clean else "periodic", style))
-            await panel.restart(wipe=True, deep=(style == "deep"))
-            self.pages = 0
-            self.full_clean = False
-        panel.clear()
-        if png[:2] == b"BM":
-            decode_bmp(png, panel.buf)
+    async def _show(self, image):
+        """Redraw the panel, but only if the picture changed."""
+        if self.cfg["refresh"] == "flash":
+            await self._show_flash(image)
         else:
-            red = bytearray(PLANE_BYTES)   # show_png wants a red plane; 1-bit pages never use it
-            show_png(None, panel.buf, red, data=png)
-            del red
-        del png
-        gc.collect()
-        ms = await panel.show()
-        if ms:   # 0 means the picture was identical: the panel was not touched
-            self.pages += 1
-            print("trmnl: panel refreshed in %d ms (%d since last clean)" % (ms, self.pages))
+            await self._show_factory(image)
+
+    def _decode(self, image, black, red):
+        """Draw a 1-bit BMP or a palette PNG into two cleared planes."""
+        if image[:2] == b"BM":
+            decode_bmp(image, black)
         else:
+            show_png(None, black, red, data=image)
+
+    async def _show_factory(self, image):
+        black = bytearray(PLANE_BYTES)
+        red = bytearray(PLANE_BYTES)
+        self._decode(image, black, red)
+        if self.shown == (black, red):
             print("trmnl: picture unchanged, panel left alone")
+            return
+        display.black.blit(framebuf.FrameBuffer(black, WIDTH, HEIGHT, framebuf.MONO_HLSB), 0, 0)
+        display.red.blit(framebuf.FrameBuffer(red, WIDTH, HEIGHT, framebuf.MONO_HLSB), 0, 0)
+        display.update()
+        while not display.is_done_updating():
+            await aio.sleep_ms(200)
+        self.shown = (black, red)
+        print("trmnl: panel redrawn (factory refresh)")
+
+    async def _show_flash(self, image):
+        panel = self.panel
+        panel.clear()
+        red = bytearray(PLANE_BYTES)
+        self._decode(image, panel.buf, red)
+        # No red in this mode: draw red pixels black rather than lose them.
+        panel.fb.blit(framebuf.FrameBuffer(red, WIDTH, HEIGHT, framebuf.MONO_HLSB), 0, 0, 0)
+        if not panel.changed():
+            print("trmnl: picture unchanged, panel left alone")
+            return
+        for _ in range(FLASHES - 1):     # invert back and forth to shake off ghosting
+            await panel.wipe()
+        await panel.restart(wipe=True)   # the last flash, then a fresh session to draw in
+        ms = await panel.show()
+        print("trmnl: panel redrawn (%d ms after the flashes)" % ms)

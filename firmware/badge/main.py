@@ -15,7 +15,6 @@ try:
     from lib.button import scan as button_scan, UserA, UserB
     from lib.epd import display
     from lib.led_bar import leds
-    import lib.json_configs as json_configs
     print("Importing apps...")
 except Exception as ex:
     # If anything goes wrong at import time, wait a second and print it
@@ -29,32 +28,6 @@ except Exception as ex:
 
 
 async def main():
-    
-    try:
-        configs = json_configs.load()
-    except OSError: 
-        configs = {}
-    if "load_counter" in configs:
-        configs["load_counter"] = configs["load_counter"] + 1
-    else:
-        configs["load_counter"] = 1
-    json_configs.store(configs)
-    print("Checking out the load-in counter")
-    if configs['load_counter'] < 2: 
-        ## Out of the box config.  Check out the counter in data/panel_config.json
-        ## do splashscreen
-        leds.fill((0,1,1))
-        display.clear()
-        display.draw_png(f"/data/graphics/supercon-x-splash.png")
-        display.update()
-        leds.fill((0,1,0))
-    if configs['load_counter'] == 42:
-        leds.fill((1,1,0))
-        display.clear()
-        display.draw_png(f"/data/graphics/never_epd.png")
-        display.update()
-        leds.fill((0,1,0))
-
     try:  # opt-in BLE presence advert; off (and BLE untouched) unless enabled
         from lib import presence
         presence.start()

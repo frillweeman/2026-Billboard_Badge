@@ -340,13 +340,24 @@ class EPaperDisplay:
         print("Done loading png")
         gc.collect()
 
-    async def _blink_red_while_refreshing(self):
-        state = False
+    async def _comet_while_refreshing(self):
+        """A dim teal dot with a fading tail, gliding back and forth until the refresh ends."""
+        count = len(leds.leds)
+        levels = [0.0] * count
+        position, step = 0.0, 0.2
         while self._refreshing_hw:
-            state = not state
-            leds[0] = (40, 0, 0) if state else (0, 0, 0)
+            for i in range(count):
+                # The dot is spread over two LEDs so it glides; what it leaves fades out.
+                levels[i] = max(levels[i] * 0.78, 1.0 - abs(i - position))
+                glow = levels[i] * levels[i]   # squared: the tail looks smoother
+                leds[i] = (0, int(30 * glow), int(24 * glow))
             leds.write()
-            await aio.sleep_ms(200)
+            position += step
+            if not 0 <= position <= count - 1:
+                step = -step
+                position += 2 * step
+            await aio.sleep_ms(40)
+        leds.fill((0, 0, 0))
 
     async def run(self):
         black_left = bytearray(half_frame_one_color_size)
@@ -379,7 +390,7 @@ class EPaperDisplay:
 
                 leds.clear()
                 self._refreshing_hw = True
-                _blink_task = aio.create_task(self._blink_red_while_refreshing())
+                _comet_task = aio.create_task(self._comet_while_refreshing())
 
                 old_rev = self._reverse_fb_bits
                 # Gray helpers consume logical-order planes and reverse on send.
@@ -400,11 +411,6 @@ class EPaperDisplay:
                     self._reverse_fb_bits = old_rev
                     self._refreshing_hw = False
                     await aio.sleep_ms(50)
-
-                leds[0] = (0, 40, 0)
-                leds.write()
-                await aio.sleep_ms(400)
-                leds.clear()
 
                 gc.collect()
                 if not self._framebuffer_ready.is_set():

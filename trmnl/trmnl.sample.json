@@ -1,6 +1,5 @@
 {
-  "server": "http://192.168.0.17:4567",
-  "clean_every": 15,
+  "server": "http://10.0.0.226:4567",
   "min_refresh": 10,
   "retry": 30,
   "keep_wifi_under": 90

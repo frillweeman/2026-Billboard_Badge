@@ -391,19 +391,16 @@ class PartialEPD:
 
     # ---- public ------------------------------------------------------------
 
-    async def start(self, clean_red: bool = True, deep: bool = False) -> None:
-        """Take the panel over from the stock driver, clean it to white and open a session.
-
-        deep=True runs the stock driver's full refresh of a white frame first (the strongest
-        ghost remover this panel has, several seconds), instead of the short black/white wipe."""
+    async def start(self, clean_red: bool = True) -> None:
+        """Take the panel over from the stock driver, clean it to white and open a session."""
         d = _epd.display
         if not d._reverse_fb_bits:
             raise PanelError("partial refresh is only known to work on the B1 panel")
         while d._framebuffer_ready.is_set() or not d.is_done_updating():
             await aio.sleep_ms(50)
         wipe = True
-        if deep or (clean_red and _any(d._framebuffer_red, _PLANE)):   # nothing fast removes red
-            print("epd_partial: %s, running a normal refresh first" % ("deep clean" if deep else "red on the panel"))
+        if clean_red and _any(d._framebuffer_red, _PLANE):   # nothing fast removes red
+            print("epd_partial: red on the panel, running a normal refresh first")
             d.clear()
             d.update()
             await aio.sleep_ms(200)
@@ -453,19 +450,16 @@ class PartialEPD:
         """fb all white, fast."""
         _zero(self.buf, _PLANE // 4)
 
+    def changed(self) -> bool:
+        """True if fb differs from what is on the panel."""
+        return self.buf != self._shown
+
     async def sleep(self) -> None:
         """Power the panel down while the picture sits still; the next show() reopens (~0.5 s)."""
         await self._shutdown()
 
-    async def restart(self, wipe: bool = False, deep: bool = False) -> None:
-        """Close the session and open a fresh one (~0.5 s, ~3.5 s with a wipe), best in a pause.
-
-        deep=True hands the panel back to the stock driver for a full refresh of a white frame,
-        then reopens the session: the strongest clean, and much slower than a wipe."""
-        if deep:
-            await self.stop()
-            await self.start(deep=True)
-            return
+    async def restart(self, wipe: bool = False) -> None:
+        """Close the session and open a fresh one (~0.5 s, ~3.5 s with a wipe), best in a pause."""
         if wipe:
             await self.wipe()
         else:

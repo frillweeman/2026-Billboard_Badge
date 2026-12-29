@@ -4,13 +4,11 @@
 
 This fork turns the badge into a home display. The only app is `firmware/badge/apps/trmnl.py`,
 a client for the [TRMNL](https://trmnl.com) device protocol: a self-hosted server
-(LaraPaper) renders pages such as bus times into a 960 x 672 black-and-white image and the
-badge shows it with the fast partial refresh driver. All other apps and user apps were
-removed.
+(LaraPaper) renders pages into a 960 x 672 black/white/red image and the badge shows it with a
+full factory refresh. It starts by itself at boot. All other apps and user apps were removed.
 
 - App documentation, setup and troubleshooting: [`trmnl/README.md`](trmnl/README.md)
 - Notes for working on the repo (deploying to the badge, driver rules, gotchas): [`CLAUDE.md`](CLAUDE.md)
-- The server side (bus times and the e-ink layout) is a separate repo, `bustimes`.
 
 The rest of this file is the upstream project README. Where it describes the schedule,
 nametag and gallery apps or says to put new apps in `user_apps/`, that no longer applies to
